@@ -5,6 +5,7 @@
 namespace QDKChemistry.Utils.ControlledPauliExp {
 
     import QDKChemistry.Utils.HammingWeightPhasing.HammingWeightPhase;
+    import QDKChemistry.Utils.PauliExp.PauliExp;
     import QDKChemistry.Utils.PauliExp.RepPauliExp;
     import QDKChemistry.Utils.PauliExp.RepPauliExpParams;
     import Std.Arrays.IndexOf;
@@ -14,8 +15,11 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
     import Std.Arrays.Subarray;
     import Std.Canon.MapPauliAxis;
     import Std.Math.Max;
+    import Std.ResourceEstimation.BeginEstimateCaching;
+    import Std.ResourceEstimation.EndEstimateCaching;
     import Std.ResourceEstimation.IsResourceEstimating;
     import Std.ResourceEstimation.RepeatEstimates;
+    import Std.ResourceEstimation.SingleVariant;
 
     /// Returns the summed coefficient of the identity terms in `first..last`.
     function LayerIdentityPhase(params : RepPauliExpParams, first : Int, last : Int) : Double {
@@ -165,25 +169,59 @@ namespace QDKChemistry.Utils.ControlledPauliExp {
         control : Qubit,
         systems : Qubit[]
     ) : Unit is Adj + Ctl {
-        if Length(layerOffsets) == 0 {
+        if Length(layerOffsets) == 0 and not IsResourceEstimating() {
             Controlled RepPauliExp([control], (params, systems));
+        } elif Length(layerOffsets) == 0 {
+            // The parts of `Controlled RepPauliExp`; phase qubits differ only in angles, so count each part once.
+            let suffixStart = Length(params.pauliCoefficients) - params.numSuffixTerms;
+            let prefix = 0..params.numPrefixTerms - 1;
+            let step = params.numPrefixTerms..suffixStart - 1;
+            let suffix = suffixStart..Length(params.pauliCoefficients) - 1;
+            let key = $"{Length(params.pauliCoefficients)}-{params.numPrefixTerms}-{params.numSuffixTerms}-{Length(systems)}";
+            if BeginEstimateCaching($"ControlledPauliExpPrefix-{key}", SingleVariant()) {
+                Controlled PauliExp([control], (params.pauliIndices[prefix], params.pauliOps[prefix], params.pauliCoefficients[prefix], systems));
+                EndEstimateCaching();
+            }
+            within {
+                RepeatEstimates(params.repetitions);
+            } apply {
+                if BeginEstimateCaching($"ControlledPauliExpStep-{key}", SingleVariant()) {
+                    Controlled PauliExp([control], (params.pauliIndices[step], params.pauliOps[step], params.pauliCoefficients[step], systems));
+                    EndEstimateCaching();
+                }
+            }
+            if BeginEstimateCaching($"ControlledPauliExpSuffix-{key}", SingleVariant()) {
+                Controlled PauliExp([control], (params.pauliIndices[suffix], params.pauliOps[suffix], params.pauliCoefficients[suffix], systems));
+                EndEstimateCaching();
+            }
         } else {
             let first = IndexOf(offset -> offset == params.numPrefixTerms, layerOffsets);
             let last = IndexOf(offset -> offset == Length(params.pauliCoefficients) - params.numSuffixTerms, layerOffsets);
             let stepOffsets = layerOffsets[first..last];
-            ControlledPauliLayers(params, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, control, systems);
+            // Phase qubits apply the same layers with different angles, so count each part once.
+            let key = $"{layerOffsets}-{first}-{last}-{useHammingWeightPhasing}-{maxBatchSize}-{Length(systems)}";
+            if BeginEstimateCaching($"ControlledPauliLayersPrefix-{key}", SingleVariant()) {
+                ControlledPauliLayers(params, layerOffsets[0..first], useHammingWeightPhasing, maxBatchSize, control, systems);
+                EndEstimateCaching();
+            }
             if IsResourceEstimating() {
                 within {
                     RepeatEstimates(params.repetitions);
                 } apply {
-                    ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems);
+                    if BeginEstimateCaching($"ControlledPauliLayersStep-{key}", SingleVariant()) {
+                        ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems);
+                        EndEstimateCaching();
+                    }
                 }
             } else {
                 for _ in 1..params.repetitions {
                     ControlledPauliLayers(params, stepOffsets, useHammingWeightPhasing, maxBatchSize, control, systems);
                 }
             }
-            ControlledPauliLayers(params, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, control, systems);
+            if BeginEstimateCaching($"ControlledPauliLayersSuffix-{key}", SingleVariant()) {
+                ControlledPauliLayers(params, layerOffsets[last...], useHammingWeightPhasing, maxBatchSize, control, systems);
+                EndEstimateCaching();
+            }
         }
     }
 
